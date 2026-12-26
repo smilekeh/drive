@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>주행 영상 운전연습</title>
+<style>
+body{margin:0;background:#15191d;color:#eef1f3;font:15px/1.5 "Malgun Gothic",sans-serif}
+.wrap{max-width:960px;margin:auto;padding:12px 76px}
+#sl,#sr{position:fixed;top:50%;transform:translateY(-50%);width:64px;height:130px;padding:0;font-size:30px;touch-action:manipulation;user-select:none;z-index:9}
+#sl{left:calc(6px + env(safe-area-inset-left,0px))}#sr{right:calc(6px + env(safe-area-inset-right,0px))}
+video{width:100%;max-height:60vh;background:#000}
+button,input,select{font:inherit;padding:8px 12px;border-radius:4px;border:1px solid #56616b;background:#252c33;color:#eef1f3}
+.row{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0;align-items:center}
+.pad button{flex:1;min-height:56px;touch-action:none;user-select:none}
+.on{background:#f2b705;color:#000}
+#msg{background:#00664f;padding:10px;font-size:20px;font-weight:700}
+#dash{font-size:22px}
+li button{padding:0 8px;margin-left:8px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="row"><input type="file" id="file" accept="video/*"><label>촬영 당시 평균 속도 <input id="base" type="number" value="40" min="10" max="100" style="width:70px"> km/h</label></div>
+  <div id="msg">주행 영상을 선택하세요</div>
+  <video id="v" muted playsinline></video>
+  <div class="row" id="dash"></div>
+  <div class="row pad">
+    <button id="sl" aria-label="왼쪽 깜빡이 (Q)">◀</button><button id="left">핸들 왼쪽 (←)</button>
+    <button id="brake">브레이크 (↓)</button><button id="gas">가속 (↑)</button>
+    <button id="right">핸들 오른쪽 (→)</button><button id="sr" aria-label="오른쪽 깜빡이 (E)">▶</button>
+  </div>
+  <div class="row"><button id="cruise">속도 유지 (C)</button><button id="tiltBtn">기울기 조작 켜기</button><button id="restart">처음부터 연습</button></div>
+  <h3>정답 지점 만들기</h3>
+  <p>영상을 원하는 시점으로 옮긴 뒤 종류를 눌러 저장하세요.</p>
+  <div class="row"><input type="range" id="seek" min="0" max="0" step="0.1" value="0" style="flex:1"><span id="time">0.0초</span></div>
+  <div class="row">
+    <button data-add="stop">정지선</button><button data-add="left">좌회전</button><button data-add="right">우회전</button>
+    <button data-add="30">제한 30</button><button data-add="50">제한 50</button>
+  </div>
+  <ul id="list"></ul>
+</div>
+<script>
+const $=id=>document.getElementById(id), v=$('v');
+const NAMES={stop:'정지선',left:'좌회전',right:'우회전','30':'제한 30','50':'제한 50'};
+let marks=[],storeKey='',speed=0,cruise=false,brakeTime=0,score=100,signal='',held={},last=0,done=new Set(),stopped=new Set(),lastOver=0,practicing=false,steered=new Set();
+
+// 기울기 조작: 켤 때의 자세가 중립
+let tilt={gas:0,brake:0,dir:''},zero=null;
+function onTilt(e){
+  if(e.beta===null)return;
+  const r=Math.PI/180,b=e.beta*r,g=e.gamma*r;
+  const x=-Math.cos(b)*Math.sin(g),y=Math.sin(b),z=Math.cos(b)*Math.cos(g);
+  const a=(screen.orientation?screen.orientation.angle:window.orientation||0+360)%360;
+  const [sx,sy]=a===90?[-y,x]:a===270||a===-90?[y,-x]:a===180?[-x,-y]:[x,y];
+  const pitch=Math.atan2(z,sy)/r,roll=Math.asin(Math.max(-1,Math.min(1,sx)))/r;
+  if(!zero)zero={pitch,roll};
+  const d=pitch-zero.pitch,s=roll-zero.roll,power=v=>Math.max(0,Math.min(1,(v-5)/20));
+  tilt={gas:power(d),brake:power(-d),dir:s<-15?'right':s>15?'left':''};
+}
+$('tiltBtn').onclick=async()=>{
+  if($('tiltBtn').classList.contains('on')){
+    removeEventListener('deviceorientation',onTilt);tilt={gas:0,brake:0,dir:''};
+    $('tiltBtn').className='';$('tiltBtn').textContent='기울기 조작 켜기';return;
+  }
+  try{
+    if(window.DeviceOrientationEvent?.requestPermission&&await DeviceOrientationEvent.requestPermission()!=='granted')return say('동작 센서를 허용해 주세요');
+  }catch(e){return say('동작 센서를 사용할 수 없습니다')}
+  zero=null;addEventListener('deviceorientation',onTilt);
+  $('tiltBtn').className='on';$('tiltBtn').textContent='기울기 조작 끄기';say('지금 자세를 중립으로 맞췄습니다');
+};
+
+const say=t=>$('msg').textContent=t;
+const save=()=>{try{localStorage.setItem(storeKey,JSON.stringify(marks))}catch(e){}};
+function penalty(p,why){score=Math.max(0,score-p);say(why+' (-'+p+'점)')}
+
+$('file').onchange=e=>{
+  const f=e.target.files[0]; if(!f)return;
+  v.src=URL.createObjectURL(f);
+  storeKey='marks:'+f.name+':'+f.size;
+  try{marks=JSON.parse(localStorage.getItem(storeKey))||[]}catch(e){marks=[]}
+  if(!marks.length&&f.name==='sample_drive.mp4')marks=[{"t": 11.2, "type": "stop"}, {"t": 16.5, "type": "left"}, {"t": 21.0, "type": "30"}, {"t": 30.0, "type": "50"}, {"t": 32.2, "type": "right"}];
+  draw();reset();
+};
+v.onloadedmetadata=()=>$('seek').max=v.duration;
+v.onerror=()=>say('이 영상은 재생할 수 없습니다. MP4(H.264)로 변환해 주세요');
+v.onended=()=>{practicing=false;speed=0;say('주행 끝. 점수 '+score+'점')};
+
+function reset(){
+  speed=0;cruise=false;score=100;signal='';held={};done.clear();stopped.clear();steered.clear();practicing=true;
+  v.pause();v.currentTime=0;say('↑ 키나 가속 버튼을 누르면 출발합니다');
+}
+$('restart').onclick=reset;
+
+$('seek').oninput=e=>{practicing=false;speed=0;v.pause();v.currentTime=+e.target.value;say('편집 중입니다. 연습하려면 처음부터 연습을 누르세요')};
+document.querySelectorAll('[data-add]').forEach(b=>b.onclick=()=>{
+  if(!storeKey)return say('영상을 먼저 선택하세요');
+  marks.push({t:+v.currentTime.toFixed(1),type:b.dataset.add});
+  marks.sort((a,b)=>a.t-b.t);save();draw();
+});
+function draw(){
+  $('list').innerHTML='';
+  marks.forEach((m,i)=>{
+    const li=document.createElement('li');li.textContent=m.t+'초 '+NAMES[m.type];
+    const b=document.createElement('button');b.textContent='삭제';
+    b.onclick=()=>{marks.splice(i,1);save();draw()};
+    li.appendChild(b);$('list').appendChild(li);
+  });
+}
+
+const toggle=s=>signal=signal===s?'':s;
+$('cruise').onclick=()=>cruise=!cruise;
+$('sl').onclick=()=>toggle('left');
+$('sr').onclick=()=>toggle('right');
+['gas','brake','left','right'].forEach(k=>{
+  const b=$(k);
+  b.onpointerdown=()=>held[k]=true;
+  b.onpointerup=b.onpointerleave=b.onpointercancel=()=>held[k]=false;
+});
+const KEYS={ArrowUp:'gas',ArrowDown:'brake',ArrowLeft:'left',ArrowRight:'right'};
+addEventListener('keydown',e=>{
+  if(e.target.tagName==='INPUT')return;
+  if(KEYS[e.key]){held[KEYS[e.key]]=true;e.preventDefault()}
+  if(e.code==='KeyC'&&!e.repeat)cruise=!cruise;
+  if(e.code==='KeyQ'&&!e.repeat)toggle('left');
+  if(e.code==='KeyE'&&!e.repeat)toggle('right');
+});
+addEventListener('keyup',e=>{if(KEYS[e.key])held[KEYS[e.key]]=false});
+addEventListener('blur',()=>held={});
+
+function judge(now){
+  let limit=50;
+  const t=v.currentTime;
+  marks.forEach((m,i)=>{
+    if(m.type==='30'||m.type==='50'){if(t>=m.t)limit=+m.type;return}
+    if(done.has(i))return;
+    if(m.type==='stop'){
+      if(t>=m.t-3&&t<=m.t&&speed===0&&!stopped.has(i)){stopped.add(i);say('정지 확인')}
+      if(t>m.t){done.add(i);if(!stopped.has(i))penalty(20,'정지선에서 멈추지 않았습니다')}
+    }else{
+      if(t>=m.t-3&&(held[m.type]||tilt.dir===m.type))steered.add(i);
+      if(t>=m.t-6&&t<m.t-5.8)say('잠시 후 '+NAMES[m.type]+'입니다');
+      if(t>m.t+1){
+        done.add(i);
+        if(signal!==m.type)penalty(5,NAMES[m.type]+' 깜빡이를 켜지 않았습니다');
+        else if(!steered.has(i))penalty(10,NAMES[m.type]+' 핸들 조작이 없었습니다');
+        else say(NAMES[m.type]+' 성공');
+        signal='';
+      }
+    }
+  });
+  if(speed>limit+1&&now-lastOver>4000){lastOver=now;penalty(5,'속도 위반')}
+  return limit;
+}
+
+function loop(now){
+  const dt=Math.min(.1,(now-last)/1000||0);last=now;
+  let limit=50;
+  if(practicing&&v.src){
+    brakeTime=held.brake?brakeTime+dt:0;
+    const brake=held.brake?Math.min(22,8+14*brakeTime):22*tilt.brake; // 누를수록 강해짐
+    speed+=(12*(held.gas?1:tilt.gas)-brake-(cruise?0:2))*dt;
+    if(brake>0)cruise=false;
+    speed=Math.max(0,Math.min(80,speed));
+    if(speed<3&&!held.gas&&!tilt.gas)speed=0;
+    if(speed<3)v.pause();
+    else{
+      v.playbackRate=Math.max(.1,Math.min(4,speed/(+$('base').value||40)));
+      if(v.paused&&!v.ended)v.play().catch(()=>{});
+    }
+    limit=judge(now);
+    $('seek').value=v.currentTime;
+  }
+  $('dash').textContent=`속도 ${Math.round(speed)} km/h　제한 ${limit}　점수 ${score}`;
+  $('time').textContent=v.currentTime.toFixed(1)+'초';
+  $('cruise').className=cruise?'on':'';
+  $('sl').className=signal==='left'?'on':'';
+  $('sr').className=signal==='right'?'on':'';
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
