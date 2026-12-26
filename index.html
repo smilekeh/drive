@@ -16,6 +16,8 @@ button,input,select{font:inherit;padding:8px 12px;border-radius:4px;border:1px s
 .on{background:#f2b705;color:#000}
 #msg{background:#00664f;padding:10px;font-size:20px;font-weight:700}
 #dash{font-size:22px}
+.wheelbox{display:flex;align-items:center;justify-content:center;gap:14px;font-size:20px}
+#wheel{width:70px;height:70px;transition:transform .1s}
 li button{padding:0 8px;margin-left:8px}
 </style>
 </head>
@@ -25,6 +27,7 @@ li button{padding:0 8px;margin-left:8px}
   <div id="msg">주행 영상을 선택하세요</div>
   <video id="v" muted playsinline></video>
   <div class="row" id="dash"></div>
+  <div class="wheelbox"><svg id="wheel" viewBox="0 0 100 100" fill="none" stroke="currentColor" stroke-width="9"><circle cx="50" cy="50" r="43"/><path d="M8 50H92M50 50V92"/><path d="M50 7V20" stroke="#f2b705"/></svg><span id="dir">직진</span></div>
   <div class="row pad">
     <button id="sl" aria-label="왼쪽 깜빡이 (Q)">◀</button><button id="left">핸들 왼쪽 (←)</button>
     <button id="brake">브레이크 (↓)</button><button id="gas">가속 (↑)</button>
@@ -56,7 +59,7 @@ function onTilt(e){
   const pitch=Math.atan2(z,sy)/r,roll=Math.asin(Math.max(-1,Math.min(1,sx)))/r;
   if(!zero)zero={pitch,roll};
   const d=pitch-zero.pitch,s=roll-zero.roll,power=v=>Math.max(0,Math.min(1,(v-5)/20));
-  tilt={gas:power(d),brake:power(-d),dir:s<-15?'right':s>15?'left':''};
+  tilt={angle:-s,gas:power(d),brake:power(-d),dir:s<-15?'right':s>15?'left':''};
 }
 $('tiltBtn').onclick=async()=>{
   if($('tiltBtn').classList.contains('on')){
@@ -174,6 +177,10 @@ function loop(now){
   $('dash').textContent=`속도 ${Math.round(speed)} km/h　제한 ${limit}　점수 ${score}`;
   $('time').textContent=v.currentTime.toFixed(1)+'초';
   $('cruise').className=cruise?'on':'';
+  const turn=held.left?'left':held.right?'right':tilt.dir;
+  const angle=held.left?-60:held.right?60:Math.max(-90,Math.min(90,(tilt.angle||0)*2));
+  $('wheel').style.transform=`rotate(${angle}deg)`;
+  $('dir').textContent=turn==='left'?'왼쪽':turn==='right'?'오른쪽':'직진';
   $('sl').className=signal==='left'?'on':'';
   $('sr').className=signal==='right'?'on':'';
   requestAnimationFrame(loop);
